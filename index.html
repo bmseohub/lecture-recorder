@@ -290,6 +290,10 @@
         var audioCtx = null;
         var levelTimerId = null;
         var stopping = false;
+        var chunkTimerId = null;
+        var chunking = false;
+        var partNo = 1;
+        var audioStreamRef = null;
         var lastSoundAt = 0;       /* aakhri dafa awaz kab mili */
         var lastPollAt = 0;
         var voicedMs = 0;          /* kul kitni dair awaz mili */
@@ -487,6 +491,26 @@
           chunks = [];
           recorder = null;
           stopping = false;
+          if (chunking) {
+            chunking = false;
+            if (blob.size) {
+              var cname = timestampName(extensionFor(mimeType)).replace(/(\.[^.]+)$/, '-part' + partNo + '$1');
+              var curl = URL.createObjectURL(blob);
+              var ca = document.createElement('a');
+              ca.href = curl;
+              ca.download = cname;
+              document.body.appendChild(ca);
+              ca.click();
+              ca.remove();
+              setTimeout(function () { URL.revokeObjectURL(curl); }, 60000);
+              setStatus('Part ' + partNo + ' download ho gaya (' + formatSize(blob.size) + '). Recording jaari hai — har 30 minute par naya part khud download hoga. Lecture khatam ho to Stop dabayein.', 'ok');
+            }
+            partNo++;
+            maxPeak = 0; voicedMs = 0; lastSoundAt = Date.now();
+            startRecorderOnStream();
+            return;
+          }
+          if (chunkTimerId) { clearInterval(chunkTimerId); chunkTimerId = null; }
           releaseStream();
           resetControls();
 
@@ -531,9 +555,42 @@
           setStatus('Ho gaya! Audio file download ho gayi hai. Ab ye file Muse wali chat mein bhej dein — transcription wahan se ho jayegi. Agar download nazar na aye to neeche wale link se dobara download kar lein.', 'ok');
         }
 
+
+        function startRecorderOnStream() {
+          var mimeType = pickMimeType();
+          try {
+            recorder = mimeType
+              ? new MediaRecorder(audioStreamRef, { mimeType: mimeType, audioBitsPerSecond: 64000 })
+              : new MediaRecorder(audioStreamRef);
+          } catch (e) {
+            recorder = new MediaRecorder(audioStreamRef);
+          }
+          recorder.ondataavailable = function (event) {
+            if (event.data && event.data.size) chunks.push(event.data);
+          };
+          recorder.onstop = finishRecording;
+          recorder.onerror = function () {
+            setStatus('Recording mein masla aa gaya. Dobara Record karke koshish karein.', 'error');
+            releaseStream();
+            resetControls();
+            recorder = null;
+            stopping = false;
+          };
+          recorder.start(1000);
+          startedAt = Date.now();
+        }
+
+        function chunkRotate() {
+          if (!recorder || recorder.state !== 'recording') return;
+          chunking = true;
+          try { recorder.stop(); } catch (e) { chunking = false; }
+        }
+
         function stopRecording() {
           if (!recorder || recorder.state === 'inactive' || stopping) return;
           stopping = true;
+          chunking = false;
+          if (chunkTimerId) { clearInterval(chunkTimerId); chunkTimerId = null; }
           stopBtn.disabled = true;
           setStatus('Recording band ho rahi hai, file tayyar ki ja rahi hai…');
           try { recorder.stop(); } catch (e) { finishRecording(); }
@@ -598,6 +655,10 @@
 
               recorder.start(1000);
               startedAt = Date.now();
+              audioStreamRef = audioOnlyStream;
+              partNo = 1;
+              if (chunkTimerId) clearInterval(chunkTimerId);
+              chunkTimerId = setInterval(chunkRotate, 30 * 60 * 1000);
               timerText.textContent = '00:00';
               tickTimer();
               timerId = setInterval(tickTimer, 250);
