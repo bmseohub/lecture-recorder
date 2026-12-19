@@ -1,0 +1,625 @@
+<!doctype html>
+<html lang="ur">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <title>Lecture Audio Recorder</title>
+    <style>
+      * { box-sizing: border-box; }
+      html { -webkit-text-size-adjust: 100%; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: #0e1116;
+        color: #eef1f6;
+        font-family: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+        line-height: 1.55;
+        padding: 28px 18px calc(36px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+      }
+      main { max-width: 760px; margin: 0 auto; }
+
+      h1 {
+        font-size: clamp(26px, 4.5vw, 38px);
+        line-height: 1.2;
+        margin: 6px 0 8px;
+        letter-spacing: -0.01em;
+      }
+      .lede { color: #a9b4c4; font-size: 17px; margin: 0 0 26px; max-width: 62ch; }
+      .lede strong { color: #eef1f6; }
+
+      .panel {
+        background: #161c26;
+        border: 1px solid #263041;
+        border-radius: 18px;
+        padding: 24px;
+      }
+      .panel + .panel { margin-top: 18px; }
+      .panel h2 { font-size: 19px; margin: 0 0 16px; }
+
+      ol.steps { margin: 0; padding: 0; list-style: none; counter-reset: step; }
+      ol.steps li {
+        counter-increment: step;
+        position: relative;
+        padding: 10px 0 10px 52px;
+        font-size: 16.5px;
+        color: #d7dee9;
+      }
+      ol.steps li + li { border-top: 1px solid #222b3a; }
+      ol.steps li::before {
+        content: counter(step);
+        position: absolute;
+        left: 0; top: 9px;
+        width: 34px; height: 34px;
+        border-radius: 50%;
+        background: #1f2a3d;
+        border: 1px solid #33445e;
+        color: #9fc1ff;
+        font-weight: 700;
+        font-size: 15px;
+        display: flex; align-items: center; justify-content: center;
+      }
+      ol.steps strong { color: #fff; }
+      .tick {
+        display: inline-block;
+        background: #123524;
+        border: 1px solid #1f6b45;
+        color: #7fe3ae;
+        border-radius: 6px;
+        padding: 0 7px;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+
+      /* Recorder */
+      .recorder { text-align: center; padding: 30px 24px 26px; }
+      .timer {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+        font-size: clamp(52px, 11vw, 76px);
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        line-height: 1.05;
+        color: #5b6b82;
+        font-variant-numeric: tabular-nums;
+      }
+      .recorder.live .timer { color: #fff; }
+      .rec-dot {
+        display: inline-block;
+        width: 14px; height: 14px;
+        border-radius: 50%;
+        background: #3a4659;
+        margin-right: 16px;
+        flex: none;
+      }
+      .recorder.live .rec-dot { background: #ff4757; animation: pulse 1.2s ease-in-out infinite; }
+      @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+      @media (prefers-reduced-motion: reduce) {
+        .recorder.live .rec-dot { animation: none; }
+      }
+
+      .level-wrap { max-width: 420px; margin: 16px auto 4px; text-align: left; }
+      .level-label { font-size: 13px; color: #8b99ad; margin-bottom: 6px; text-align: center; }
+      .level-track {
+        height: 10px;
+        background: #0e141f;
+        border: 1px solid #263041;
+        border-radius: 999px;
+        overflow: hidden;
+      }
+      .level-fill {
+        height: 100%;
+        width: 0%;
+        background: #2fbf71;
+        border-radius: 999px;
+        transition: width 90ms linear;
+      }
+
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 14px;
+        justify-content: center;
+        margin-top: 24px;
+      }
+      button {
+        font: inherit;
+        font-size: 19px;
+        font-weight: 700;
+        border: 0;
+        border-radius: 14px;
+        padding: 16px 34px;
+        min-height: 60px;
+        min-width: 210px;
+        cursor: pointer;
+        color: #fff;
+      }
+      button:focus-visible, a.download:focus-visible {
+        outline: 3px solid #9fc1ff;
+        outline-offset: 3px;
+      }
+      #recordBtn { background: #d92c3c; }
+      #recordBtn:hover:not(:disabled) { background: #ef3a4c; }
+      #stopBtn { background: #2b3a52; border: 1px solid #3d5170; }
+      #stopBtn:hover:not(:disabled) { background: #354863; }
+      button:disabled { opacity: 0.38; cursor: not-allowed; }
+
+      .status {
+        margin: 22px auto 0;
+        max-width: 58ch;
+        font-size: 16.5px;
+        color: #a9b4c4;
+        min-height: 1.55em;
+      }
+      .status.ok { color: #7fe3ae; }
+      .status.warn { color: #ffc46b; }
+      .status.error { color: #ff8a94; }
+
+      .silence-warning {
+        margin: 20px auto 0;
+        max-width: 58ch;
+        background: #3a2408;
+        border: 2px solid #d9930d;
+        border-radius: 14px;
+        padding: 16px 18px;
+        color: #ffd98a;
+        font-size: 17px;
+        font-weight: 600;
+        text-align: left;
+      }
+      .silence-warning[hidden] { display: none; }
+
+      .download-box { margin-top: 18px; }
+      a.download {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        background: #123524;
+        border: 1px solid #1f6b45;
+        color: #a9f0c6;
+        font-size: 17px;
+        font-weight: 700;
+        text-decoration: none;
+        border-radius: 12px;
+        padding: 14px 24px;
+        min-height: 54px;
+        word-break: break-all;
+      }
+      a.download:hover { background: #17452f; }
+      .file-meta { color: #8b99ad; font-size: 14px; margin-top: 10px; }
+
+      .notes { color: #8b99ad; font-size: 14.5px; margin: 20px 4px 0; }
+      .notes li { margin: 5px 0; }
+      .notes ul { margin: 0; padding-left: 20px; }
+
+      @media (max-width: 560px) {
+        body { padding-top: 20px; }
+        .panel { padding: 20px 16px; }
+        .recorder { padding: 24px 16px 22px; }
+        button { min-width: 0; flex: 1 1 100%; }
+        ol.steps li { padding-left: 46px; font-size: 16px; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Lecture ki audio record karein</h1>
+      <p class="lede">
+        Ye page dusre Chrome tab mein chalne wale lecture ki <strong>sirf audio</strong> record karta hai.
+        Recording khatam hone par audio file download ho jayegi — wo file Muse wali chat mein bhej dein,
+        phir transcription ho jayegi.
+      </p>
+
+      <section class="panel" aria-labelledby="steps-heading">
+        <h2 id="steps-heading">Tareeqa — step by step</h2>
+        <ol class="steps">
+          <li><strong>Record</strong> button dabayein.</li>
+          <li>Khulne wali window mein <strong>“Chrome Tab”</strong> chunein, phir <strong>iSkills lecture wala tab</strong> select karein.</li>
+          <li><span class="tick">“Share tab audio”</span> par tick <strong>lazmi</strong> lagayein, phir <strong>Share</strong> dabayein.</li>
+          <li>Lecture tab par ja kar <strong>video play</strong> karein.</li>
+          <li><strong>10-second bar-check:</strong> is page par wapas aa kar 10 second dekhein ke “Awaz ka level” wala bar hil raha hai. Agar bar flat hai ya khaamoshi ki warning aa jaye to lecture aage na barhayein — pehle check karein ke lecture play ho raha hai, lecture wala tab mute nahi hai, aur sahi tab share hua hai. Masla hal na ho to Stop karke dobara Record karein.</li>
+          <li>Lecture khatam ho to is page par wapas aa kar <strong>Stop</strong> dabayein — audio file download ho jayegi.</li>
+          <li>Download hui file <strong>Muse wali chat mein bhej dein</strong>.</li>
+        </ol>
+      </section>
+
+      <section class="panel recorder" id="recorderPanel" aria-labelledby="recorder-heading">
+        <h2 id="recorder-heading" class="sr-only" style="position:absolute;left:-9999px;">Recorder</h2>
+        <div class="timer" id="timer" aria-label="Recording time"><span class="rec-dot" aria-hidden="true"></span><span id="timerText">00:00</span></div>
+
+        <div class="level-wrap" id="levelWrap" hidden>
+          <div class="level-label">Awaz ka level — lecture chalne par ye bar hilna chahiye</div>
+          <div class="level-track"><div class="level-fill" id="levelFill"></div></div>
+        </div>
+
+        <div class="silence-warning" id="silenceWarning" role="alert" hidden></div>
+
+        <div class="controls">
+          <button type="button" id="recordBtn">●&nbsp; Record</button>
+          <button type="button" id="stopBtn" disabled>■&nbsp; Stop</button>
+        </div>
+
+        <p class="status" id="status" role="status" aria-live="polite">
+          Tayyar hai. Pehle iSkills lecture wala tab khol lein, phir Record dabayein.
+        </p>
+
+        <div class="download-box" id="downloadBox" hidden>
+          <a class="download" id="downloadLink" href="#" download>⬇&nbsp; <span id="downloadName"></span></a>
+          <div class="file-meta" id="fileMeta"></div>
+        </div>
+      </section>
+
+      <div class="notes">
+        <ul>
+          <li>Sirf audio record hoti hai, video nahi. File ka size chhota rahega.</li>
+          <li>Recording ke doran ye tab khula rakhein aur lecture wale tab ko mute na karein.</li>
+          <li>Agar recording ke doran 9 second tak awaz na aye to yahan warning aayegi aur is tab ka title bhi flash karega — lecture tab par hon to title dekh kar pata chal jayega.</li>
+          <li>Agar ghalti se galat tab share ho jaye to Stop daba kar dobara Record kar lein.</li>
+        </ul>
+      </div>
+    </main>
+
+    <script>
+      (function () {
+        var recordBtn = document.getElementById('recordBtn');
+        var stopBtn = document.getElementById('stopBtn');
+        var statusEl = document.getElementById('status');
+        var timerText = document.getElementById('timerText');
+        var panel = document.getElementById('recorderPanel');
+        var levelWrap = document.getElementById('levelWrap');
+        var levelFill = document.getElementById('levelFill');
+        var downloadBox = document.getElementById('downloadBox');
+        var downloadLink = document.getElementById('downloadLink');
+        var downloadName = document.getElementById('downloadName');
+        var fileMeta = document.getElementById('fileMeta');
+        var silenceWarning = document.getElementById('silenceWarning');
+
+        var ORIGINAL_TITLE = document.title;
+        var SILENCE_WARN_MS = 9000;      /* 9 second flat level = warning */
+        var SOUND_THRESHOLD = 0.01;      /* is se neeche peak = khaamoshi */
+
+        var displayStream = null;   // poora shared stream (video + audio)
+        var recorder = null;
+        var chunks = [];
+        var startedAt = 0;
+        var timerId = null;
+        var lastObjectUrl = null;
+        var audioCtx = null;
+        var levelTimerId = null;
+        var stopping = false;
+        var lastSoundAt = 0;       /* aakhri dafa awaz kab mili */
+        var lastPollAt = 0;
+        var voicedMs = 0;          /* kul kitni dair awaz mili */
+        var maxPeak = 0;           /* recording ka sab se ooncha level */
+        var meterRan = false;      /* level meter asal mein chala ya nahi */
+        var silenceWarned = false; /* khaamoshi warning is waqt dikh rahi hai */
+        var titleFlashId = null;
+        var titleFlashOn = false;
+
+        function setStatus(text, kind) {
+          statusEl.textContent = text;
+          statusEl.className = 'status' + (kind ? ' ' + kind : '');
+        }
+
+        function formatTime(totalSeconds) {
+          var m = Math.floor(totalSeconds / 60);
+          var s = Math.floor(totalSeconds % 60);
+          return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+        }
+
+        function tickTimer() {
+          timerText.textContent = formatTime((Date.now() - startedAt) / 1000);
+        }
+
+        function pickMimeType() {
+          var candidates = [
+            'audio/webm;codecs=opus',
+            'audio/webm',
+            'audio/ogg;codecs=opus',
+            'audio/mp4'
+          ];
+          if (typeof MediaRecorder === 'undefined') return '';
+          for (var i = 0; i < candidates.length; i++) {
+            if (MediaRecorder.isTypeSupported(candidates[i])) return candidates[i];
+          }
+          return '';
+        }
+
+        function extensionFor(mimeType) {
+          if (mimeType.indexOf('ogg') !== -1) return 'ogg';
+          if (mimeType.indexOf('mp4') !== -1) return 'm4a';
+          return 'webm';
+        }
+
+        function timestampName(ext) {
+          var d = new Date();
+          function pad(n) { return (n < 10 ? '0' : '') + n; }
+          return 'lecture-audio-' +
+            d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' +
+            pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()) +
+            '.' + ext;
+        }
+
+        function formatSize(bytes) {
+          if (bytes < 1024) return bytes + ' bytes';
+          if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + ' KB';
+          return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+        }
+
+        function startTitleFlash() {
+          if (titleFlashId) return;
+          titleFlashOn = false;
+          titleFlashId = setInterval(function () {
+            titleFlashOn = !titleFlashOn;
+            document.title = titleFlashOn
+              ? '⚠ Awaz nahi aa rahi! — Lecture Audio Recorder'
+              : ORIGINAL_TITLE;
+          }, 1000);
+        }
+
+        function stopTitleFlash() {
+          if (titleFlashId) { clearInterval(titleFlashId); titleFlashId = null; }
+          titleFlashOn = false;
+          document.title = ORIGINAL_TITLE;
+        }
+
+        function showSilenceWarning() {
+          silenceWarned = true;
+          silenceWarning.textContent =
+            '⚠ Awaz nahi aa rahi! Pichle 9 second se level flat (khaamosh) hai. ' +
+            'Check karein: lecture play ho raha hai? Lecture wala tab mute to nahi? ' +
+            'Sahi tab share hua tha? Agar lecture mein sirf waqfa hai to awaz wapas aate hi ye warning khud hat jayegi. ' +
+            'Masla hal na ho to Stop karke dobara Record karein, warna poora lecture khaamosh record ho jayega.';
+          silenceWarning.hidden = false;
+          setStatus('Khaamoshi ki warning — awaz nahi aa rahi, upar wali warning parhein aur lecture tab check karein.', 'warn');
+          startTitleFlash();
+        }
+
+        function hideSilenceWarning() {
+          silenceWarned = false;
+          silenceWarning.hidden = true;
+          stopTitleFlash();
+        }
+
+        function stopLevelMeter() {
+          if (levelTimerId) { clearInterval(levelTimerId); levelTimerId = null; }
+          levelFill.style.width = '0%';
+          levelWrap.hidden = true;
+          hideSilenceWarning();
+          if (audioCtx) {
+            audioCtx.close().catch(function () {});
+            audioCtx = null;
+          }
+        }
+
+        function startLevelMeter(audioStream) {
+          lastSoundAt = Date.now();
+          lastPollAt = Date.now();
+          voicedMs = 0;
+          maxPeak = 0;
+          meterRan = false;
+          hideSilenceWarning();
+          try {
+            var Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!Ctx) return;
+            audioCtx = new Ctx();
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            var source = audioCtx.createMediaStreamSource(audioStream);
+            var analyser = audioCtx.createAnalyser();
+            analyser.fftSize = 2048;
+            source.connect(analyser);
+            var data = new Uint8Array(analyser.frequencyBinCount);
+            levelWrap.hidden = false;
+            /* setInterval istemal hota hai, requestAnimationFrame nahi:
+               user lecture tab par ho to ye tab background mein chala jata
+               hai aur rAF ruk jata hai, lekin interval chalta rehta hai —
+               khaamoshi ki warning tab bhi waqt par milti hai. */
+            var poll = function () {
+              var now = Date.now();
+              var delta = Math.min(now - lastPollAt, 1000);
+              lastPollAt = now;
+              if (!audioCtx || audioCtx.state !== 'running') {
+                /* Meter band hai to khaamoshi ka faisla nahi kar sakte;
+                   recording phir bhi chal rahi hoti hai. Dobara chalane
+                   ki koshish karein aur warning ka waqt aage barha dein. */
+                if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+                lastSoundAt = now;
+                return;
+              }
+              meterRan = true;
+              analyser.getByteTimeDomainData(data);
+              var peak = 0;
+              for (var i = 0; i < data.length; i++) {
+                var v = Math.abs(data[i] - 128) / 128;
+                if (v > peak) peak = v;
+              }
+              if (peak > maxPeak) maxPeak = peak;
+              levelFill.style.width = Math.min(100, Math.round(peak * 140)) + '%';
+              if (peak >= SOUND_THRESHOLD) {
+                lastSoundAt = now;
+                voicedMs += delta;
+                if (silenceWarned) {
+                  hideSilenceWarning();
+                  setStatus('Awaz wapas aa gayi hai, recording chal rahi hai. Lecture khatam ho to yahan wapas aa kar Stop dabayein.', 'ok');
+                }
+              } else if (!silenceWarned && now - lastSoundAt >= SILENCE_WARN_MS) {
+                showSilenceWarning();
+              }
+            };
+            poll();
+            levelTimerId = setInterval(poll, 200);
+          } catch (e) {
+            /* level meter na chale to recording par koi asar nahi */
+            levelWrap.hidden = true;
+          }
+        }
+
+        function releaseStream() {
+          if (displayStream) {
+            displayStream.getTracks().forEach(function (t) {
+              t.onended = null;
+              try { t.stop(); } catch (e) {}
+            });
+            displayStream = null;
+          }
+        }
+
+        function resetControls() {
+          recordBtn.disabled = false;
+          stopBtn.disabled = true;
+          panel.classList.remove('live');
+          if (timerId) { clearInterval(timerId); timerId = null; }
+          stopLevelMeter();
+        }
+
+        function finishRecording() {
+          var mimeType = (recorder && recorder.mimeType) || 'audio/webm';
+          var durationSec = startedAt ? (Date.now() - startedAt) / 1000 : 0;
+          /* File khaamosh hai ya nahi: meter chala ho, recording kam az kam
+             3 second ki ho, aur ya to kabhi awaz mili hi nahi ya kul awaz
+             aadhe second se bhi kam mili. */
+          var isSilent = meterRan && durationSec >= 3 &&
+            (maxPeak < SOUND_THRESHOLD || voicedMs < 500);
+          var blob = new Blob(chunks, { type: mimeType });
+          chunks = [];
+          recorder = null;
+          stopping = false;
+          releaseStream();
+          resetControls();
+
+          if (!blob.size) {
+            setStatus('Recording khaali nikli — koi awaz capture nahi hui. Dobara Record karke “Share tab audio” ka tick lazmi lagayein aur lecture play karein.', 'warn');
+            return;
+          }
+
+          var name = timestampName(extensionFor(mimeType));
+          if (lastObjectUrl) URL.revokeObjectURL(lastObjectUrl);
+          lastObjectUrl = URL.createObjectURL(blob);
+
+          downloadLink.href = lastObjectUrl;
+          downloadLink.setAttribute('download', name);
+          downloadName.textContent = name;
+          fileMeta.textContent = 'Duration: ' + formatTime(durationSec) + '  ·  Size: ' + formatSize(blob.size) +
+            (isSilent ? '  ·  ⚠ Khaamosh recording' : '');
+          downloadBox.hidden = false;
+
+          if (isSilent) {
+            /* Khaamosh file par success nahi — saaf warning, aur auto-download
+               bhi nahi taake khaali file Downloads mein na jama ho. Check
+               karna ho to neeche wale link se phir bhi download ho sakti hai. */
+            silenceWarning.textContent =
+              '⚠ Ye recording khaamosh hai — is mein lecture ki awaz nahi aayi. ' +
+              'Ye file Muse ko na bhejein, transcription nahi ho sakegi. ' +
+              'Dobara Record karein: sahi lecture tab chunein, “Share tab audio” ka tick lagayein, ' +
+              'lecture play karein, aur 10-second bar-check mein level bar hilta hua lazmi dekhein.';
+            silenceWarning.hidden = false;
+            setStatus('Recording khaamosh nikli hai — upar wali warning parhein aur dobara record karein.', 'error');
+            return;
+          }
+
+          /* auto-download */
+          var a = document.createElement('a');
+          a.href = lastObjectUrl;
+          a.download = name;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+
+          setStatus('Ho gaya! Audio file download ho gayi hai. Ab ye file Muse wali chat mein bhej dein — transcription wahan se ho jayegi. Agar download nazar na aye to neeche wale link se dobara download kar lein.', 'ok');
+        }
+
+        function stopRecording() {
+          if (!recorder || recorder.state === 'inactive' || stopping) return;
+          stopping = true;
+          stopBtn.disabled = true;
+          setStatus('Recording band ho rahi hai, file tayyar ki ja rahi hai…');
+          try { recorder.stop(); } catch (e) { finishRecording(); }
+        }
+
+        recordBtn.addEventListener('click', function () {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+            setStatus('Is browser mein tab audio record nahi ho sakta. Ye page Google Chrome mein kholein aur phir Record dabayein.', 'error');
+            return;
+          }
+          if (typeof MediaRecorder === 'undefined') {
+            setStatus('Is browser mein recording ki sahulat nahi hai. Ye page Google Chrome mein kholein.', 'error');
+            return;
+          }
+
+          recordBtn.disabled = true;
+          downloadBox.hidden = true;
+          hideSilenceWarning();
+          setStatus('Window khul rahi hai — “Chrome Tab” chunein, iSkills lecture wala tab select karein aur “Share tab audio” par tick lazmi lagayein.');
+
+          navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
+            .then(function (stream) {
+              var audioTracks = stream.getAudioTracks();
+              if (!audioTracks.length) {
+                stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+                recordBtn.disabled = false;
+                setStatus('Awaz nahi mili — “Share tab audio” ka tick nahi laga tha. Dobara Record dabayein, lecture wala tab chunein aur Share dabane se pehle “Share tab audio” par tick lazmi lagayein.', 'warn');
+                return;
+              }
+
+              displayStream = stream;
+              chunks = [];
+              stopping = false;
+
+              var audioOnlyStream = new MediaStream(audioTracks);
+              var mimeType = pickMimeType();
+              try {
+                recorder = mimeType
+                  ? new MediaRecorder(audioOnlyStream, { mimeType: mimeType, audioBitsPerSecond: 64000 })
+                  : new MediaRecorder(audioOnlyStream);
+              } catch (e) {
+                recorder = new MediaRecorder(audioOnlyStream);
+              }
+
+              recorder.ondataavailable = function (event) {
+                if (event.data && event.data.size) chunks.push(event.data);
+              };
+              recorder.onstop = finishRecording;
+              recorder.onerror = function () {
+                setStatus('Recording mein masla aa gaya. Dobara Record karke koshish karein.', 'error');
+                releaseStream();
+                resetControls();
+                recorder = null;
+                stopping = false;
+              };
+
+              /* Agar user Chrome ki “Stop sharing” daba de ya tab band ho jaye
+                 to recording khud band karke file bana dein. */
+              stream.getTracks().forEach(function (track) {
+                track.onended = function () { stopRecording(); };
+              });
+
+              recorder.start(1000);
+              startedAt = Date.now();
+              timerText.textContent = '00:00';
+              tickTimer();
+              timerId = setInterval(tickTimer, 250);
+              panel.classList.add('live');
+              stopBtn.disabled = false;
+              startLevelMeter(audioOnlyStream);
+              setStatus('Recording chal rahi hai. Ab lecture tab par ja kar video play karein. Lecture khatam ho to yahan wapas aa kar Stop dabayein.', 'ok');
+            })
+            .catch(function (err) {
+              recordBtn.disabled = false;
+              if (err && (err.name === 'NotAllowedError' || err.name === 'AbortError')) {
+                setStatus('Koi baat nahi, window band ho gayi hai aur kuch record nahi hua. Jab tayyar hon, Record daba kar lecture wala tab chunein aur “Share tab audio” ka tick lazmi lagayein.');
+              } else if (err && err.name === 'NotFoundError') {
+                setStatus('Share karne ke liye koi tab nahi mila. Pehle iSkills lecture wala tab kholein, phir Record dabayein.', 'warn');
+              } else {
+                setStatus('Recording shuru nahi ho saki. Ye page Google Chrome mein khula hona chahiye — dobara Record daba kar koshish karein.', 'error');
+              }
+            });
+        });
+
+        stopBtn.addEventListener('click', stopRecording);
+      })();
+    </script>
+  </body>
+</html>
