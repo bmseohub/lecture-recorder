@@ -221,7 +221,7 @@
           <li><span class="tick">“Share tab audio”</span> par tick <strong>lazmi</strong> lagayein, phir <strong>Share</strong> dabayein.</li>
           <li>Lecture tab par ja kar <strong>video play</strong> karein.</li>
           <li><strong>10-second bar-check:</strong> is page par wapas aa kar 10 second dekhein ke “Awaz ka level” wala bar hil raha hai. Agar bar flat hai ya khaamoshi ki warning aa jaye to lecture aage na barhayein — pehle check karein ke lecture play ho raha hai, lecture wala tab mute nahi hai, aur sahi tab share hua hai. Masla hal na ho to Stop karke dobara Record karein.</li>
-          <li>Lecture khatam ho to is page par wapas aa kar <strong>Stop</strong> dabayein — audio file download ho jayegi.</li>
+          <li>Lambi recording mein har <strong>30 minute</strong> par ek part khud download ho jata hai aur recording bina ruke jaari rehti hai — pehle part par Chrome agar "multiple downloads" ki ijazat mange to <strong>Allow</strong> kar dein. Lecture khatam ho to is page par wapas aa kar <strong>Stop</strong> dabayein — aakhri part bhi download ho jayega.</li>
           <li>Download hui file <strong>Muse wali chat mein bhej dein</strong>.</li>
         </ol>
       </section>
@@ -294,6 +294,7 @@
         var chunking = false;
         var partNo = 1;
         var audioStreamRef = null;
+        var wakeLock = null;        /* screen wake lock (raat bhar recording) */
         var lastSoundAt = 0;       /* aakhri dafa awaz kab mili */
         var lastPollAt = 0;
         var voicedMs = 0;          /* kul kitni dair awaz mili */
@@ -469,7 +470,41 @@
             });
             displayStream = null;
           }
+          releaseWakeLock();
         }
+
+        /* Raat bhar recording ke liye: screen ko sonay se roko taake
+           laptop idle-sleep mein ja kar recording na rok de. Wake lock
+           tab chhupne par khud chhoot jata hai, is liye wapas aane par
+           dobara manga jata hai. */
+        function acquireWakeLock() {
+          if (!('wakeLock' in navigator)) return;
+          navigator.wakeLock.request('screen').then(function (lock) {
+            wakeLock = lock;
+          }).catch(function () { /* wake lock na mile to bhi recording chalegi */ });
+        }
+
+        function releaseWakeLock() {
+          if (wakeLock) {
+            try { wakeLock.release(); } catch (e) {}
+            wakeLock = null;
+          }
+        }
+
+        document.addEventListener('visibilitychange', function () {
+          if (document.visibilityState === 'visible' && recorder && recorder.state === 'recording') {
+            acquireWakeLock();
+          }
+        });
+
+        /* Ghalti se tab band ho to pehle warning aaye — recording chal
+           rahi ho to band karne se pehle browser confirm mange ga. */
+        window.addEventListener('beforeunload', function (event) {
+          if (recorder && recorder.state === 'recording') {
+            event.preventDefault();
+            event.returnValue = '';
+          }
+        });
 
         function resetControls() {
           recordBtn.disabled = false;
@@ -659,6 +694,7 @@
               partNo = 1;
               if (chunkTimerId) clearInterval(chunkTimerId);
               chunkTimerId = setInterval(chunkRotate, 30 * 60 * 1000);
+              acquireWakeLock();
               timerText.textContent = '00:00';
               tickTimer();
               timerId = setInterval(tickTimer, 250);
