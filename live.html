@@ -65,8 +65,8 @@
 
     <div class="disclosure">
       <strong>Zaroori baat:</strong> <strong>Tab-audio Whisper</strong> share ki gayi tab ki awaz ko direct is browser ke andar
-      transcribe karta hai — speaker/microphone ki zaroorat nahi. Pehli dafa model download hoga (takreeban 80 MB, phir cache).
-      Har ~25 second ka hissa transcribe hota hai, is liye text kuch dair peeche chalega. Agar model load na ho to backup
+      transcribe karta hai — speaker/microphone ki zaroorat nahi. Pehli dafa model download hoga (takreeban 40 MB, phir cache).
+      Har ~15 second ka hissa transcribe hota hai, is liye text kuch dair peeche chalega. Agar model load na ho to backup
       mic captions khud ON ho jayengi (un ke liye speaker ON rakhna hoga; wo Chrome/Google speech service use karti hain).
     </div>
 
@@ -79,6 +79,7 @@
     <div class="status">Status: <span id="statusText">tayyar hai</span> &nbsp;·&nbsp; Waqt: <span class="timer" id="timerText">00:00</span> &nbsp;·&nbsp; Part: <span id="partText">—</span></div>
     <div class="meter-wrap" aria-label="Audio level"><div id="levelBar"></div></div>
     <div class="status" id="whisperStatus">Whisper model: abhi load nahi hua</div>
+    <div class="status" id="chunkStats">Chunks: received 0 · decoded 0 · transcribed 0 · failed 0 · queue 0</div>
     <div class="meter-wrap" aria-label="Model download progress"><div id="modelBar" style="height:100%;width:0%;background:#3b82f6;transition:width .2s linear"></div></div>
     <div id="silenceWarning" class="warn">⚠ Awaz nahi aa rahi! Lecture play hai? Share mein “Share tab audio” tick tha? Tab mute to nahi?</div>
     <div id="errorBox" class="warn"></div>
@@ -522,57 +523,119 @@
 </script>
 
 <script type="module">
-/* Direct tab-audio transcription: transformers.js Whisper in-browser.
-   Chunks of shared tab audio -> 16 kHz mono -> sequential queue -> transcript lines. */
-const CHUNK_MS = 25000;
-const MODEL = "Xenova/whisper-base";
+/* Direct tab-audio transcription: transformers.js Whisper-tiny in a Web Worker.
+   15s chunks -> 16 kHz mono -> worker queue -> transcript lines.
+   Per-chunk timeout terminates + respawns a hung worker; repeated failure
+   falls back to mic captions. */
+const CHUNK_MS = 15000;
+const MODEL = "Xenova/whisper-tiny";
+const CHUNK_TIMEOUT_MS = 60000;
 const statusEl = document.getElementById("whisperStatus");
+const statsEl = document.getElementById("chunkStats");
 const barEl = document.getElementById("modelBar");
 const toggleEl = document.getElementById("whisperToggle");
-let asr = null, loading = null, queue = [], busy = false;
-let chunkRec = null, chunkParts = [], chunkTimer = null, streamRef = null, chunkStartedAt = 0, sessionStartedAt = 0;
-const fileProgress = {};
+let queue = [], busy = false, streamRef = null;
+let chunkRec = null, chunkParts = [], chunkTimer = null;
+let worker = null, workerReady = false, reqId = 0, pending = null;
+let stats = { received: 0, decoded: 0, transcribed: 0, failed: 0 };
+let consecutiveFailures = 0, fellBack = false;
 
 function setStatus(t) { if (statusEl) statusEl.textContent = "Whisper: " + t; }
 function log(m) { if (window.__liveLog) window.__liveLog(m); }
+function renderStats() {
+  if (statsEl) statsEl.textContent = "Chunks: received " + stats.received +
+    " · decoded " + stats.decoded + " · transcribed " + stats.transcribed +
+    " · failed " + stats.failed + " · queue " + queue.length + (busy ? " (+1 chal raha)" : "");
+  window.__chunkStats = Object.assign({}, stats, { queue: queue.length, busy: busy });
+}
+renderStats();
 
-async function loadModel() {
+const WORKER_SRC = `
+import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2";
+env.allowLocalModels = false;
+let asr = null;
+async function load() {
   if (asr) return asr;
-  if (loading) return loading;
-  loading = (async () => {
-    setStatus("model load ho raha hai (pehli dafa ~80 MB download)…");
-    const { pipeline, env } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2");
-    env.allowLocalModels = false;
-    const progress = (p) => {
-      if (p && p.file && typeof p.progress === "number") {
-        fileProgress[p.file] = p.progress;
-        const vals = Object.values(fileProgress);
-        const avg = vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length);
-        if (barEl) barEl.style.width = Math.min(100, avg) + "%";
-        setStatus("model download " + Math.round(avg) + "% …");
-      }
-    };
-    try {
-      asr = await pipeline("automatic-speech-recognition", MODEL,
-        { dtype: "q8", device: navigator.gpu ? "webgpu" : "wasm", progress_callback: progress });
-    } catch (e) {
-      log("WebGPU par model nahi chala (" + e.message + "), WASM par try kar raha hoon.");
-      asr = await pipeline("automatic-speech-recognition", MODEL,
-        { dtype: "q8", device: "wasm", progress_callback: progress });
-    }
-    if (barEl) barEl.style.width = "100%";
-    setStatus("model tayyar hai — tab audio direct transcribe hoga");
-    log("Whisper model tayyar (" + MODEL + ", q8).");
-    return asr;
-  })();
-  try { return await loading; }
-  catch (e) {
-    loading = null;
-    setStatus("model load fail ho gaya — backup mic captions use hongi");
-    log("Whisper model load fail: " + e.message);
-    window.dispatchEvent(new CustomEvent("whisper-failed"));
-    throw e;
+  const progress = (p) => {
+    if (p && p.file && typeof p.progress === "number")
+      postMessage({ type: "progress", file: p.file, progress: p.progress });
+  };
+  try {
+    asr = await pipeline("automatic-speech-recognition", "${MODEL}",
+      { dtype: "q8", device: "wasm", progress_callback: progress });
+  } catch (e) {
+    postMessage({ type: "log", message: "q8 WASM fail (" + e.message + "), default dtype try" });
+    asr = await pipeline("automatic-speech-recognition", "${MODEL}",
+      { device: "wasm", progress_callback: progress });
   }
+  return asr;
+}
+onmessage = async (ev) => {
+  const d = ev.data;
+  try {
+    if (d.type === "preload") { await load(); postMessage({ type: "ready" }); return; }
+    if (d.type === "transcribe") {
+      const model = await load();
+      const opts = { task: "transcribe" };
+      if (d.language) opts.language = d.language;
+      const out = await model(new Float32Array(d.pcm), opts);
+      postMessage({ type: "result", id: d.id, text: (out && out.text) || "" });
+    }
+  } catch (e) {
+    postMessage({ type: "error", id: d.id, message: String(e && e.message || e) });
+  }
+};`;
+
+function spawnWorker() {
+  if (worker) { try { worker.terminate(); } catch (e) {} }
+  workerReady = false;
+  const url = URL.createObjectURL(new Blob([WORKER_SRC], { type: "text/javascript" }));
+  worker = new Worker(url, { type: "module" });
+  const fileProgress = {};
+  worker.onmessage = (ev) => {
+    const d = ev.data || {};
+    if (d.type === "progress") {
+      fileProgress[d.file] = d.progress;
+      const vals = Object.values(fileProgress);
+      const avg = vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length);
+      if (barEl) barEl.style.width = Math.min(100, avg) + "%";
+      setStatus("model download " + Math.round(avg) + "% …");
+    } else if (d.type === "ready") {
+      workerReady = true;
+      if (barEl) barEl.style.width = "100%";
+      setStatus("model tayyar hai (tiny) — tab audio direct transcribe hoga");
+      log("Whisper-tiny model tayyar (worker, q8 WASM).");
+    } else if (d.type === "log") {
+      log(d.message);
+    } else if ((d.type === "result" || d.type === "error") && pending && d.id === pending.id) {
+      const p = pending; pending = null;
+      clearTimeout(p.timer);
+      if (d.type === "result") p.resolve(d.text);
+      else p.reject(new Error(d.message));
+    }
+  };
+  worker.onerror = (e) => {
+    log("Whisper worker error: " + (e.message || "unknown"));
+    if (pending) { const p = pending; pending = null; clearTimeout(p.timer); p.reject(new Error("worker error")); }
+  };
+  worker.postMessage({ type: "preload" });
+  setStatus("model load ho raha hai (pehli dafa ~40 MB download)…");
+}
+
+function transcribeInWorker(pcm, language) {
+  return new Promise((resolve, reject) => {
+    if (!worker) spawnWorker();
+    const id = ++reqId;
+    const timer = setTimeout(() => {
+      if (pending && pending.id === id) pending = null;
+      log("Whisper chunk timeout (" + (CHUNK_TIMEOUT_MS / 1000) + "s) — worker restart kar raha hoon.");
+      spawnWorker();
+      reject(new Error("chunk timeout"));
+    }, CHUNK_TIMEOUT_MS);
+    pending = { id, resolve, reject, timer };
+    const buf = pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength);
+    worker.postMessage({ type: "transcribe", id, pcm: buf, language }, [buf]);
+  });
 }
 
 async function decodeTo16k(blob) {
@@ -582,73 +645,95 @@ async function decodeTo16k(blob) {
   return audio.getChannelData(0);
 }
 
+function maybeFallback() {
+  if (!fellBack && consecutiveFailures >= 3) {
+    fellBack = true;
+    setStatus("Whisper baar baar fail — backup mic captions ON");
+    log("Whisper 3 chunk lagataar fail — mic captions fallback.");
+    window.dispatchEvent(new CustomEvent("whisper-failed"));
+  }
+}
+
 async function processQueue() {
   if (busy) return;
-  busy = true;
+  busy = true; renderStats();
   while (queue.length) {
     const item = queue.shift();
+    const t0 = Date.now();
     try {
-      setStatus("transcribe kar raha hoon… queue mein " + queue.length + " hissay baqi");
-      const model = await loadModel();
+      setStatus("chunk " + item.n + " transcribe ho raha hai… queue " + queue.length);
+      renderStats();
       const pcm = await decodeTo16k(item.blob);
+      stats.decoded++; renderStats();
+      log("Chunk " + item.n + " decoded: " + (pcm.length / 16000).toFixed(1) + "s audio, worker ko bheja.");
       const langSel = window.__liveLang ? window.__liveLang() : "ur-PK";
-      const opts = { task: "transcribe", chunk_length_s: 30, stride_length_s: 5 };
-      if (langSel === "ur-PK") opts.language = "urdu";
-      else if (langSel === "en-US") opts.language = "english";
-      const out = await model(pcm, opts);
-      const text = (out && out.text ? out.text : "").trim()
+      const language = langSel === "ur-PK" ? "urdu" : (langSel === "en-US" ? "english" : null);
+      const raw = await transcribeInWorker(pcm, language);
+      const text = (raw || "").trim()
         .replace(/\[(BLANK_AUDIO|MUSIC|NOISE|SILENCE)\]/gi, "").trim();
+      stats.transcribed++; consecutiveFailures = 0;
+      log("Chunk " + item.n + " transcribed " + ((Date.now() - t0) / 1000).toFixed(1) + "s mein" +
+          (text ? "" : " (khaali text)"));
       if (text && window.__addLiveLine) window.__addLiveLine(text);
       setStatus(queue.length ? ("queue mein " + queue.length + " hissay baqi") : "live hai — agla hissa aa raha hai");
     } catch (e) {
-      log("Whisper chunk fail: " + e.message);
-      setStatus("chunk fail — agla hissa try hoga");
+      stats.failed++; consecutiveFailures++;
+      log("Whisper chunk " + item.n + " fail: " + e.message);
+      setStatus("chunk fail (" + e.message + ") — agla hissa try hoga");
+      maybeFallback();
     }
+    renderStats();
   }
-  busy = false;
+  busy = false; renderStats();
+}
+
+function enqueue(blob) {
+  stats.received++;
+  queue.push({ blob, n: stats.received });
+  log("Chunk " + stats.received + " received (" + Math.round(blob.size / 1024) + " KB), queue " + queue.length + ".");
+  renderStats();
+  processQueue();
 }
 
 function startChunkRecorder() {
   if (!streamRef) return;
   chunkParts = [];
-  chunkStartedAt = Date.now();
   const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
   chunkRec = mime ? new MediaRecorder(streamRef, { mimeType: mime }) : new MediaRecorder(streamRef);
   chunkRec.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunkParts.push(ev.data); };
   chunkRec.onstop = () => {
     const blob = new Blob(chunkParts, { type: chunkRec.mimeType || "audio/webm" });
-    if (blob.size > 8000) { queue.push({ blob }); processQueue(); }
+    if (blob.size > 8000) enqueue(blob);
+    else log("Chunk bohat chota/khaali (" + blob.size + " bytes) — skip.");
     if (streamRef) startChunkRecorder();
   };
   chunkRec.start();
   chunkTimer = setTimeout(() => { if (chunkRec && chunkRec.state === "recording") chunkRec.stop(); }, CHUNK_MS);
 }
 
-window.addEventListener("whisper-preload", () => { loadModel().catch(() => {}); });
+window.addEventListener("whisper-preload", () => { if (!worker) spawnWorker(); });
 window.addEventListener("live-audio-start", (ev) => {
   if (!toggleEl.checked) { setStatus("band hai (checkbox OFF)"); return; }
   streamRef = ev.detail.stream;
-  sessionStartedAt = Date.now();
-  loadModel().catch(() => {});
+  if (!worker) spawnWorker();
   startChunkRecorder();
-  log("Tab-audio Whisper shuru — har ~25 second ka hissa transcribe hoga.");
+  log("Tab-audio Whisper-tiny shuru — har ~15 second ka hissa transcribe hoga.");
 });
 window.addEventListener("live-audio-stop", () => {
-  const s = streamRef; streamRef = null;
+  streamRef = null;
   if (chunkTimer) { clearTimeout(chunkTimer); chunkTimer = null; }
   if (chunkRec && chunkRec.state === "recording") {
     const rec = chunkRec, parts = chunkParts;
     rec.onstop = () => {
       const blob = new Blob(parts, { type: rec.mimeType || "audio/webm" });
-      if (blob.size > 8000) { queue.push({ blob }); processQueue(); }
+      if (blob.size > 8000) enqueue(blob);
     };
     rec.stop();
   }
   setStatus("recording band — baqi hissay transcribe ho rahe hain");
 });
 
-// Preload when toggle starts ON so first chunk is not delayed by download.
-if (toggleEl.checked) loadModel().catch(() => {});
+if (toggleEl.checked) spawnWorker();
 </script>
 
 </body>
