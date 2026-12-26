@@ -59,13 +59,15 @@
       <span><strong>Captions language:</strong></span>
       <button id="langUrdu" type="button" aria-pressed="true">Urdu</button>
       <button id="langEnglish" type="button" aria-pressed="false">English</button>
-      <label style="margin:0"><input id="captionsToggle" type="checkbox" /> Live captions ON</label>
+      <label style="margin:0"><input id="captionsToggle" type="checkbox" /> Mic captions (backup)</label>
+      <label style="margin:0"><input id="whisperToggle" type="checkbox" checked /> Tab-audio Whisper (direct)</label>
     </div>
 
     <div class="disclosure">
-      <strong>Zaroori baat:</strong> Live captions microphone aur Chrome/Google ki speech service use karti hain.
-      Captions sirf tab chalti hain jab aap upar wala checkbox ON karein. Lecture ki awaz <strong>speaker par</strong> rakhni hogi
-      taake microphone sun sake. Tab-audio recording is se alag hai aur share ki gayi tab se direct record hoti hai.
+      <strong>Zaroori baat:</strong> <strong>Tab-audio Whisper</strong> share ki gayi tab ki awaz ko direct is browser ke andar
+      transcribe karta hai — speaker/microphone ki zaroorat nahi. Pehli dafa model download hoga (takreeban 80 MB, phir cache).
+      Har ~25 second ka hissa transcribe hota hai, is liye text kuch dair peeche chalega. Agar model load na ho to backup
+      mic captions khud ON ho jayengi (un ke liye speaker ON rakhna hoga; wo Chrome/Google speech service use karti hain).
     </div>
 
     <div class="row">
@@ -76,6 +78,8 @@
 
     <div class="status">Status: <span id="statusText">tayyar hai</span> &nbsp;·&nbsp; Waqt: <span class="timer" id="timerText">00:00</span> &nbsp;·&nbsp; Part: <span id="partText">—</span></div>
     <div class="meter-wrap" aria-label="Audio level"><div id="levelBar"></div></div>
+    <div class="status" id="whisperStatus">Whisper model: abhi load nahi hua</div>
+    <div class="meter-wrap" aria-label="Model download progress"><div id="modelBar" style="height:100%;width:0%;background:#3b82f6;transition:width .2s linear"></div></div>
     <div id="silenceWarning" class="warn">⚠ Awaz nahi aa rahi! Lecture play hai? Share mein “Share tab audio” tick tha? Tab mute to nahi?</div>
     <div id="errorBox" class="warn"></div>
   </section>
@@ -182,6 +186,9 @@
     get: function () { return transcriptText(); }
   });
   window.__liveLines = lines;
+  window.__addLiveLine = addLine;
+  window.__liveLog = log;
+  window.__liveLang = function () { return lang; };
 
   function restore() {
     try {
@@ -388,6 +395,7 @@
   }
 
   function finishStop() {
+    window.dispatchEvent(new CustomEvent("live-audio-stop"));
     recording = false; stopping = false; rotating = false;
     if (partTimer) { clearTimeout(partTimer); partTimer = null; }
     if (timerInt) { clearInterval(timerInt); timerInt = null; }
@@ -452,6 +460,7 @@
         captionsWanted = true;
         startCaptions();
       }
+      window.dispatchEvent(new CustomEvent("live-audio-start", { detail: { stream: audioStream } }));
     }).catch(function (err) {
       setStatus("tayyar hai");
       showError("Share cancel ho gaya ya ijazat nahi mili (" + err.name + "). Dobara Start dabayein.");
@@ -495,10 +504,152 @@
     log("Transcript saaf kar diya gaya.");
   });
 
+  $("whisperToggle").addEventListener("change", function () {
+    if ($("whisperToggle").checked) window.dispatchEvent(new CustomEvent("whisper-preload"));
+  });
+  window.addEventListener("whisper-failed", function () {
+    if (!captionsToggle.checked) {
+      captionsToggle.checked = true;
+      captionsWanted = true;
+      showError("Whisper model load nahi ho saka — backup mic captions ON kar di gayi hain. Speaker ON rakhein.");
+      startCaptions();
+    }
+  });
   lessonInput.addEventListener("change", persist);
   restore();
   log("Tool tayyar hai. Lesson ID likhein, captions chahiyein to ON karein, phir Start dabayein.");
 })();
 </script>
+
+<script type="module">
+/* Direct tab-audio transcription: transformers.js Whisper in-browser.
+   Chunks of shared tab audio -> 16 kHz mono -> sequential queue -> transcript lines. */
+const CHUNK_MS = 25000;
+const MODEL = "Xenova/whisper-base";
+const statusEl = document.getElementById("whisperStatus");
+const barEl = document.getElementById("modelBar");
+const toggleEl = document.getElementById("whisperToggle");
+let asr = null, loading = null, queue = [], busy = false;
+let chunkRec = null, chunkParts = [], chunkTimer = null, streamRef = null, chunkStartedAt = 0, sessionStartedAt = 0;
+const fileProgress = {};
+
+function setStatus(t) { if (statusEl) statusEl.textContent = "Whisper: " + t; }
+function log(m) { if (window.__liveLog) window.__liveLog(m); }
+
+async function loadModel() {
+  if (asr) return asr;
+  if (loading) return loading;
+  loading = (async () => {
+    setStatus("model load ho raha hai (pehli dafa ~80 MB download)…");
+    const { pipeline, env } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2");
+    env.allowLocalModels = false;
+    const progress = (p) => {
+      if (p && p.file && typeof p.progress === "number") {
+        fileProgress[p.file] = p.progress;
+        const vals = Object.values(fileProgress);
+        const avg = vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length);
+        if (barEl) barEl.style.width = Math.min(100, avg) + "%";
+        setStatus("model download " + Math.round(avg) + "% …");
+      }
+    };
+    try {
+      asr = await pipeline("automatic-speech-recognition", MODEL,
+        { dtype: "q8", device: navigator.gpu ? "webgpu" : "wasm", progress_callback: progress });
+    } catch (e) {
+      log("WebGPU par model nahi chala (" + e.message + "), WASM par try kar raha hoon.");
+      asr = await pipeline("automatic-speech-recognition", MODEL,
+        { dtype: "q8", device: "wasm", progress_callback: progress });
+    }
+    if (barEl) barEl.style.width = "100%";
+    setStatus("model tayyar hai — tab audio direct transcribe hoga");
+    log("Whisper model tayyar (" + MODEL + ", q8).");
+    return asr;
+  })();
+  try { return await loading; }
+  catch (e) {
+    loading = null;
+    setStatus("model load fail ho gaya — backup mic captions use hongi");
+    log("Whisper model load fail: " + e.message);
+    window.dispatchEvent(new CustomEvent("whisper-failed"));
+    throw e;
+  }
+}
+
+async function decodeTo16k(blob) {
+  const buf = await blob.arrayBuffer();
+  const ctx = new OfflineAudioContext(1, 16000, 16000);
+  const audio = await ctx.decodeAudioData(buf);
+  return audio.getChannelData(0);
+}
+
+async function processQueue() {
+  if (busy) return;
+  busy = true;
+  while (queue.length) {
+    const item = queue.shift();
+    try {
+      setStatus("transcribe kar raha hoon… queue mein " + queue.length + " hissay baqi");
+      const model = await loadModel();
+      const pcm = await decodeTo16k(item.blob);
+      const langSel = window.__liveLang ? window.__liveLang() : "ur-PK";
+      const opts = { task: "transcribe", chunk_length_s: 30, stride_length_s: 5 };
+      if (langSel === "ur-PK") opts.language = "urdu";
+      else if (langSel === "en-US") opts.language = "english";
+      const out = await model(pcm, opts);
+      const text = (out && out.text ? out.text : "").trim()
+        .replace(/\[(BLANK_AUDIO|MUSIC|NOISE|SILENCE)\]/gi, "").trim();
+      if (text && window.__addLiveLine) window.__addLiveLine(text);
+      setStatus(queue.length ? ("queue mein " + queue.length + " hissay baqi") : "live hai — agla hissa aa raha hai");
+    } catch (e) {
+      log("Whisper chunk fail: " + e.message);
+      setStatus("chunk fail — agla hissa try hoga");
+    }
+  }
+  busy = false;
+}
+
+function startChunkRecorder() {
+  if (!streamRef) return;
+  chunkParts = [];
+  chunkStartedAt = Date.now();
+  const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
+  chunkRec = mime ? new MediaRecorder(streamRef, { mimeType: mime }) : new MediaRecorder(streamRef);
+  chunkRec.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunkParts.push(ev.data); };
+  chunkRec.onstop = () => {
+    const blob = new Blob(chunkParts, { type: chunkRec.mimeType || "audio/webm" });
+    if (blob.size > 8000) { queue.push({ blob }); processQueue(); }
+    if (streamRef) startChunkRecorder();
+  };
+  chunkRec.start();
+  chunkTimer = setTimeout(() => { if (chunkRec && chunkRec.state === "recording") chunkRec.stop(); }, CHUNK_MS);
+}
+
+window.addEventListener("whisper-preload", () => { loadModel().catch(() => {}); });
+window.addEventListener("live-audio-start", (ev) => {
+  if (!toggleEl.checked) { setStatus("band hai (checkbox OFF)"); return; }
+  streamRef = ev.detail.stream;
+  sessionStartedAt = Date.now();
+  loadModel().catch(() => {});
+  startChunkRecorder();
+  log("Tab-audio Whisper shuru — har ~25 second ka hissa transcribe hoga.");
+});
+window.addEventListener("live-audio-stop", () => {
+  const s = streamRef; streamRef = null;
+  if (chunkTimer) { clearTimeout(chunkTimer); chunkTimer = null; }
+  if (chunkRec && chunkRec.state === "recording") {
+    const rec = chunkRec, parts = chunkParts;
+    rec.onstop = () => {
+      const blob = new Blob(parts, { type: rec.mimeType || "audio/webm" });
+      if (blob.size > 8000) { queue.push({ blob }); processQueue(); }
+    };
+    rec.stop();
+  }
+  setStatus("recording band — baqi hissay transcribe ho rahe hain");
+});
+
+// Preload when toggle starts ON so first chunk is not delayed by download.
+if (toggleEl.checked) loadModel().catch(() => {});
+</script>
+
 </body>
 </html>
