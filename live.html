@@ -61,12 +61,16 @@
       <button id="langEnglish" type="button" aria-pressed="false">English</button>
       <label style="margin:0"><input id="captionsToggle" type="checkbox" /> Mic captions (backup)</label>
       <label style="margin:0"><input id="whisperToggle" type="checkbox" checked /> Tab-audio Whisper (direct)</label>
+      <label style="margin:0">Lecture speed:
+        <select id="speedSelect" style="font:inherit;padding:10px;border-radius:10px;background:#0e141f;color:#fff;border:1px solid #33445e">
+          <option value="1">1×</option><option value="1.5">1.5×</option><option value="2" selected>2×</option>
+        </select></label>
     </div>
 
     <div class="disclosure">
       <strong>Zaroori baat:</strong> <strong>Tab-audio Whisper</strong> share ki gayi tab ki awaz ko direct is browser ke andar
-      transcribe karta hai — speaker/microphone ki zaroorat nahi. Pehli dafa model download hoga (takreeban 40 MB, phir cache).
-      Har ~15 second ka hissa transcribe hota hai, is liye text kuch dair peeche chalega. Agar model load na ho to backup
+      transcribe karta hai — speaker/microphone ki zaroorat nahi. Pehli dafa model download hoga (takreeban 80 MB, phir cache).
+      Har ~20 second (lecture speed ke mutabiq audio normal speed par stretch ho kar) ka hissa transcribe hota hai, is liye text kuch dair peeche chalega. Agar model load na ho to backup
       mic captions khud ON ho jayengi (un ke liye speaker ON rakhna hoga; wo Chrome/Google speech service use karti hain).
     </div>
 
@@ -523,13 +527,13 @@
 </script>
 
 <script type="module">
-/* Direct tab-audio transcription: transformers.js Whisper-tiny in a Web Worker.
-   15s chunks -> 16 kHz mono -> worker queue -> transcript lines.
+/* Direct tab-audio transcription: transformers.js Whisper-base in a Web Worker.
+   20s chunks, time-stretched to normal speed -> 16 kHz mono -> worker queue -> transcript lines.
    Per-chunk timeout terminates + respawns a hung worker; repeated failure
    falls back to mic captions. */
-const CHUNK_MS = 15000;
-const MODEL = "Xenova/whisper-tiny";
-const CHUNK_TIMEOUT_MS = 60000;
+const CHUNK_MS = 20000;
+const MODEL = "Xenova/whisper-base";
+const CHUNK_TIMEOUT_MS = 120000;
 const statusEl = document.getElementById("whisperStatus");
 const statsEl = document.getElementById("chunkStats");
 const barEl = document.getElementById("modelBar");
@@ -576,7 +580,7 @@ onmessage = async (ev) => {
     if (d.type === "preload") { await load(); postMessage({ type: "ready" }); return; }
     if (d.type === "transcribe") {
       const model = await load();
-      const opts = { task: "transcribe" };
+      const opts = { task: "transcribe", temperature: 0, return_timestamps: false };
       if (d.language) opts.language = d.language;
       const out = await model(new Float32Array(d.pcm), opts);
       postMessage({ type: "result", id: d.id, text: (out && out.text) || "" });
@@ -603,8 +607,8 @@ function spawnWorker() {
     } else if (d.type === "ready") {
       workerReady = true;
       if (barEl) barEl.style.width = "100%";
-      setStatus("model tayyar hai (tiny) — tab audio direct transcribe hoga");
-      log("Whisper-tiny model tayyar (worker, q8 WASM).");
+      setStatus("model tayyar hai (base) — tab audio direct transcribe hoga");
+      log("Whisper-base model tayyar (worker, q8 WASM).");
     } else if (d.type === "log") {
       log(d.message);
     } else if ((d.type === "result" || d.type === "error") && pending && d.id === pending.id) {
@@ -619,7 +623,7 @@ function spawnWorker() {
     if (pending) { const p = pending; pending = null; clearTimeout(p.timer); p.reject(new Error("worker error")); }
   };
   worker.postMessage({ type: "preload" });
-  setStatus("model load ho raha hai (pehli dafa ~40 MB download)…");
+  setStatus("model load ho raha hai (pehli dafa ~80 MB download)…");
 }
 
 function transcribeInWorker(pcm, language) {
@@ -638,6 +642,17 @@ function transcribeInWorker(pcm, language) {
   });
 }
 
+function stretchPcm(pcm, speed) {
+  if (!speed || speed === 1) return pcm;
+  const outLen = Math.floor(pcm.length * speed);
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i / speed, i0 = Math.floor(pos), frac = pos - i0;
+    const a = pcm[i0] || 0, b = pcm[Math.min(i0 + 1, pcm.length - 1)] || 0;
+    out[i] = a + (b - a) * frac;
+  }
+  return out;
+}
 async function decodeTo16k(blob) {
   const buf = await blob.arrayBuffer();
   const ctx = new OfflineAudioContext(1, 16000, 16000);
@@ -663,9 +678,11 @@ async function processQueue() {
     try {
       setStatus("chunk " + item.n + " transcribe ho raha hai… queue " + queue.length);
       renderStats();
-      const pcm = await decodeTo16k(item.blob);
+      const speedSel = document.getElementById("speedSelect");
+      const speed = speedSel ? parseFloat(speedSel.value) || 1 : 1;
+      const pcm = stretchPcm(await decodeTo16k(item.blob), speed);
       stats.decoded++; renderStats();
-      log("Chunk " + item.n + " decoded: " + (pcm.length / 16000).toFixed(1) + "s audio, worker ko bheja.");
+      log("Chunk " + item.n + " decoded+stretched (" + speed + "x): " + (pcm.length / 16000).toFixed(1) + "s audio, worker ko bheja.");
       const langSel = window.__liveLang ? window.__liveLang() : "ur-PK";
       const language = langSel === "ur-PK" ? "urdu" : (langSel === "en-US" ? "english" : null);
       const raw = await transcribeInWorker(pcm, language);
@@ -717,7 +734,7 @@ window.addEventListener("live-audio-start", (ev) => {
   streamRef = ev.detail.stream;
   if (!worker) spawnWorker();
   startChunkRecorder();
-  log("Tab-audio Whisper-tiny shuru — har ~15 second ka hissa transcribe hoga.");
+  log("Tab-audio Whisper-base shuru — har ~20 second ka hissa transcribe hoga.");
 });
 window.addEventListener("live-audio-stop", () => {
   streamRef = null;
