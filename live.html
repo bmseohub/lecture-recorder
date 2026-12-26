@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="ur">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<link rel="icon" href="data:," />
+<title>Lecture Live Transcriber</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background:#0e1116; color:#eef1f6;
+    font-family:"Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif; line-height:1.55;
+    padding:28px 18px 40px; }
+  main { max-width:820px; margin:0 auto; }
+  h1 { font-size:clamp(26px,4.5vw,38px); margin:6px 0 8px; }
+  .lede { color:#a9b4c4; font-size:17px; margin:0 0 22px; }
+  .panel { background:#161c26; border:1px solid #263041; border-radius:18px; padding:24px; margin-bottom:18px; }
+  label { display:block; font-weight:700; margin-bottom:8px; }
+  input[type=text] { width:100%; font:inherit; font-size:18px; color:#fff; background:#0e141f;
+    border:1px solid #33445e; border-radius:12px; padding:14px 16px; min-height:56px; }
+  .row { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-top:16px; }
+  button { font:inherit; font-weight:700; border-radius:12px; border:1px solid #33445e;
+    background:#1f2a3d; color:#eef1f6; padding:13px 20px; min-height:52px; cursor:pointer; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  button.primary { background:#14532d; border-color:#22c55e; color:#dcfce7; font-size:18px; }
+  button.danger { background:#4c0519; border-color:#e11d48; color:#ffe4e6; }
+  button[aria-pressed=true] { background:#1d4ed8; border-color:#60a5fa; color:#fff; }
+  .hint { color:#8b99ad; font-size:14.5px; }
+  .warn { display:none; background:#451a03; border:1px solid #d97706; color:#fde68a;
+    border-radius:12px; padding:14px 16px; margin-top:16px; font-weight:700; }
+  .warn.show { display:block; }
+  .disclosure { background:#172554; border:1px solid #2563eb; color:#dbeafe;
+    border-radius:12px; padding:14px 16px; margin-top:16px; }
+  .meter-wrap { height:22px; background:#0e141f; border:1px solid #33445e; border-radius:999px; overflow:hidden; margin-top:10px; }
+  #levelBar { height:100%; width:0%; background:#22c55e; transition:width .12s linear; }
+  .status { font-size:17px; font-weight:700; margin-top:14px; }
+  .timer { font-variant-numeric:tabular-nums; color:#9fc1ff; }
+  #liveTranscript { background:#0e141f; border:1px solid #263041; border-radius:14px;
+    padding:18px; min-height:260px; max-height:55vh; overflow:auto; font-size:18px; white-space:pre-wrap; }
+  #liveTranscript .line { margin:0 0 10px; }
+  #liveTranscript .ts { color:#7dd3fc; font-size:13px; font-weight:700; margin-right:8px; }
+  #interimText { color:#fbbf24; font-style:italic; margin-top:10px; min-height:28px; font-size:18px; }
+  #sessionLog { color:#a9b4c4; font-size:14px; white-space:pre-wrap; margin:0; }
+  .tick { background:#123524; border:1px solid #1f6b45; color:#7fe3ae; border-radius:6px; padding:0 7px; font-weight:700; }
+  code { background:#0e141f; border:1px solid #263041; border-radius:6px; padding:0 6px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Lecture Live Transcriber</h1>
+  <p class="lede">Lecture tab ki awaz record hoti hai, har <strong>10 minute</strong> par file auto-download hoti hai, aur live captions neeche text mein aati hain taake Muse saath saath parh sake.</p>
+
+  <section class="panel">
+    <label for="lessonIdInput">Lesson ID / naam</label>
+    <input id="lessonIdInput" type="text" placeholder="728444-advance-content-coverage-qna" autocomplete="off" />
+    <p class="hint">File naam isi se bane ga: <code>&lt;lesson&gt;__live-part01.webm</code></p>
+
+    <div class="row" role="group" aria-label="Captions language">
+      <span><strong>Captions language:</strong></span>
+      <button id="langUrdu" type="button" aria-pressed="true">Urdu</button>
+      <button id="langEnglish" type="button" aria-pressed="false">English</button>
+      <label style="margin:0"><input id="captionsToggle" type="checkbox" /> Live captions ON</label>
+    </div>
+
+    <div class="disclosure">
+      <strong>Zaroori baat:</strong> Live captions microphone aur Chrome/Google ki speech service use karti hain.
+      Captions sirf tab chalti hain jab aap upar wala checkbox ON karein. Lecture ki awaz <strong>speaker par</strong> rakhni hogi
+      taake microphone sun sake. Tab-audio recording is se alag hai aur share ki gayi tab se direct record hoti hai.
+    </div>
+
+    <div class="row">
+      <button id="startBtn" class="primary" type="button">▶ Start — lecture tab share karein</button>
+      <button id="stopBtn" class="danger" type="button" disabled>■ Stop</button>
+    </div>
+    <p class="hint">Start dabane par Chrome ki share window khule gi: <strong>Chrome Tab</strong> mein lecture wala tab chunein aur <span class="tick">Share tab audio</span> lazmi tick karein, phir lecture play karein.</p>
+
+    <div class="status">Status: <span id="statusText">tayyar hai</span> &nbsp;·&nbsp; Waqt: <span class="timer" id="timerText">00:00</span> &nbsp;·&nbsp; Part: <span id="partText">—</span></div>
+    <div class="meter-wrap" aria-label="Audio level"><div id="levelBar"></div></div>
+    <div id="silenceWarning" class="warn">⚠ Awaz nahi aa rahi! Lecture play hai? Share mein “Share tab audio” tick tha? Tab mute to nahi?</div>
+    <div id="errorBox" class="warn"></div>
+  </section>
+
+  <section class="panel">
+    <h2 style="margin-top:0">Live transcript</h2>
+    <div id="liveTranscript" aria-label="Live transcript"></div>
+    <div id="interimText"></div>
+    <div class="row">
+      <button id="copyBtn" type="button">Transcript copy karein</button>
+      <button id="downloadBtn" type="button">Transcript download karein (.txt)</button>
+      <button id="clearBtn" type="button">Transcript saaf karein</button>
+    </div>
+    <p class="hint">Transcript is browser mein save rehta hai (localStorage), page refresh ho jaye to wapas aa jata hai.</p>
+  </section>
+
+  <section class="panel">
+    <h2 style="margin-top:0">Session log</h2>
+    <pre id="sessionLog"></pre>
+  </section>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  var PART_MS = 10 * 60 * 1000;
+  var SILENCE_MS = 9000;
+  var LS_KEY = "lecture-live-transcriber-v1";
+
+  var $ = function (id) { return document.getElementById(id); };
+  var lessonInput = $("lessonIdInput"), startBtn = $("startBtn"), stopBtn = $("stopBtn");
+  var statusText = $("statusText"), timerText = $("timerText"), partText = $("partText");
+  var levelBar = $("levelBar"), silenceWarning = $("silenceWarning"), errorBox = $("errorBox");
+  var transcriptEl = $("liveTranscript"), interimEl = $("interimText"), logEl = $("sessionLog");
+  var captionsToggle = $("captionsToggle");
+
+  var lang = "ur-PK";
+  var recording = false, stopping = false, rotating = false;
+  var displayStream = null, audioStream = null, recorder = null, chunks = [];
+  var partNumber = 0, partTimer = null, startedAt = 0, timerInt = null;
+  var audioCtx = null, analyser = null, levelInt = null, lastSoundAt = 0, titleFlashInt = null;
+  var wakeLock = null;
+  var recognition = null, captionsWanted = false, captionRestartTimer = null;
+  var lines = []; // {t: "09:31:05", e: "01:23", text: "..."}
+
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
+  function fmtElapsed(ms) {
+    var s = Math.floor(ms / 1000);
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    return (h > 0 ? pad(h) + ":" : "") + pad(m) + ":" + pad(sec);
+  }
+  function clockNow() {
+    var d = new Date();
+    return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+  }
+  function sanitizeLesson(v) {
+    var s = (v || "").trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+    return s || "lecture";
+  }
+  function log(msg) {
+    logEl.textContent += "[" + clockNow() + "] " + msg + "\n";
+  }
+  function setStatus(s) { statusText.textContent = s; }
+  function showError(msg) {
+    errorBox.textContent = msg;
+    errorBox.classList.toggle("show", !!msg);
+    if (msg) log("ERROR: " + msg);
+  }
+
+  /* ---------- transcript ---------- */
+  function transcriptText() {
+    return lines.map(function (l) { return "[" + l.t + " · " + l.e + "] " + l.text; }).join("\n");
+  }
+  function renderTranscript() {
+    transcriptEl.innerHTML = "";
+    lines.forEach(function (l) {
+      var p = document.createElement("p");
+      p.className = "line";
+      var ts = document.createElement("span");
+      ts.className = "ts";
+      ts.textContent = "[" + l.t + " · " + l.e + "]";
+      p.appendChild(ts);
+      p.appendChild(document.createTextNode(l.text));
+      transcriptEl.appendChild(p);
+    });
+    transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  }
+  function persist() {
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify({
+        lesson: lessonInput.value, lang: lang, lines: lines
+      }));
+    } catch (e) { /* storage full/blocked: transcript stays in DOM */ }
+  }
+  function addLine(text) {
+    text = (text || "").trim();
+    if (!text) return;
+    lines.push({ t: clockNow(), e: startedAt ? fmtElapsed(Date.now() - startedAt) : "00:00", text: text });
+    renderTranscript();
+    persist();
+  }
+  // Browser/agent reading hooks
+  Object.defineProperty(window, "__liveTranscript", {
+    get: function () { return transcriptText(); }
+  });
+  window.__liveLines = lines;
+
+  function restore() {
+    try {
+      var raw = localStorage.getItem(LS_KEY);
+      if (!raw) return;
+      var data = JSON.parse(raw);
+      if (data.lesson) lessonInput.value = data.lesson;
+      if (Array.isArray(data.lines)) { lines = data.lines; window.__liveLines = lines; }
+      if (data.lang === "en-US") setLang("en-US");
+      renderTranscript();
+      if (lines.length) log("Purana transcript wapas load ho gaya (" + lines.length + " lines).");
+    } catch (e) { /* ignore */ }
+  }
+
+  /* ---------- language toggle ---------- */
+  function setLang(l) {
+    lang = l;
+    $("langUrdu").setAttribute("aria-pressed", l === "ur-PK" ? "true" : "false");
+    $("langEnglish").setAttribute("aria-pressed", l === "en-US" ? "true" : "false");
+    if (recognition) recognition.lang = l;
+    persist();
+  }
+  $("langUrdu").addEventListener("click", function () { setLang("ur-PK"); });
+  $("langEnglish").addEventListener("click", function () { setLang("en-US"); });
+
+  /* ---------- captions (mic + Google speech service) ---------- */
+  function startCaptions() {
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      showError("Is browser mein live captions available nahi hain (Chrome use karein). Recording phir bhi chalegi.");
+      return;
+    }
+    if (recognition) return;
+    recognition = new SR();
+    recognition.lang = lang;
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.onresult = function (ev) {
+      var interim = "";
+      for (var i = ev.resultIndex; i < ev.results.length; i++) {
+        var res = ev.results[i];
+        if (res.isFinal) addLine(res[0].transcript);
+        else interim += res[0].transcript;
+      }
+      interimEl.textContent = interim ? "… " + interim : "";
+    };
+    recognition.onerror = function (ev) {
+      log("Captions error: " + ev.error);
+      if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+        captionsWanted = false;
+        captionsToggle.checked = false;
+        showError("Microphone ki ijazat nahi mili, is liye live captions band ho gayi hain. Recording chal rahi hai.");
+      }
+    };
+    recognition.onend = function () {
+      recognition = null;
+      interimEl.textContent = "";
+      if (captionsWanted) {
+        captionRestartTimer = setTimeout(startCaptions, 350);
+      }
+    };
+    try {
+      recognition.start();
+      log("Live captions shuru (" + lang + "). Speaker ON rakhein.");
+    } catch (e) {
+      recognition = null;
+      log("Captions start nahi ho sakin: " + e.message);
+    }
+  }
+  function stopCaptions() {
+    captionsWanted = false;
+    if (captionRestartTimer) { clearTimeout(captionRestartTimer); captionRestartTimer = null; }
+    if (recognition) { try { recognition.stop(); } catch (e) {} recognition = null; }
+    interimEl.textContent = "";
+  }
+  captionsToggle.addEventListener("change", function () {
+    if (captionsToggle.checked) {
+      captionsWanted = true;
+      showError("");
+      startCaptions();
+    } else {
+      stopCaptions();
+      log("Live captions band kar di gayi hain.");
+    }
+  });
+
+  /* ---------- wake lock ---------- */
+  function requestWakeLock() {
+    if (!("wakeLock" in navigator)) return;
+    navigator.wakeLock.request("screen").then(function (wl) {
+      wakeLock = wl;
+      log("WakeLock ON — screen band nahi hogi.");
+    }).catch(function () { log("WakeLock nahi mila (koi baat nahi)."); });
+  }
+  document.addEventListener("visibilitychange", function () {
+    if (recording && document.visibilityState === "visible") requestWakeLock();
+  });
+
+  /* ---------- level meter + silence warning ---------- */
+  function startLevelMeter(stream) {
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      var src = audioCtx.createMediaStreamSource(stream);
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 2048;
+      src.connect(analyser);
+    } catch (e) {
+      log("Level meter start nahi ho saka: " + e.message);
+      return;
+    }
+    var buf = new Uint8Array(analyser.fftSize);
+    lastSoundAt = Date.now();
+    levelInt = setInterval(function () {
+      analyser.getByteTimeDomainData(buf);
+      var sum = 0;
+      for (var i = 0; i < buf.length; i++) {
+        var v = (buf[i] - 128) / 128;
+        sum += v * v;
+      }
+      var rms = Math.sqrt(sum / buf.length);
+      levelBar.style.width = Math.min(100, Math.round(rms * 320)) + "%";
+      levelBar.style.background = rms > 0.01 ? "#22c55e" : "#64748b";
+      if (rms > 0.008) lastSoundAt = Date.now();
+      var silent = recording && (Date.now() - lastSoundAt > SILENCE_MS);
+      silenceWarning.classList.toggle("show", !!silent);
+      if (silent && !titleFlashInt) {
+        var flip = false;
+        titleFlashInt = setInterval(function () {
+          document.title = flip ? "Lecture Live Transcriber" : "⚠ Awaz nahi aa rahi!";
+          flip = !flip;
+        }, 800);
+      } else if (!silent && titleFlashInt) {
+        clearInterval(titleFlashInt); titleFlashInt = null;
+        document.title = "Lecture Live Transcriber";
+      }
+    }, 200);
+  }
+  function stopLevelMeter() {
+    if (levelInt) { clearInterval(levelInt); levelInt = null; }
+    if (titleFlashInt) { clearInterval(titleFlashInt); titleFlashInt = null; }
+    document.title = "Lecture Live Transcriber";
+    levelBar.style.width = "0%";
+    silenceWarning.classList.remove("show");
+    if (audioCtx) { audioCtx.close().catch(function () {}); audioCtx = null; }
+  }
+
+  /* ---------- recording parts ---------- */
+  function pickMime() {
+    var candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", ""];
+    for (var i = 0; i < candidates.length; i++) {
+      if (!candidates[i] || (window.MediaRecorder && MediaRecorder.isTypeSupported(candidates[i]))) {
+        return candidates[i];
+      }
+    }
+    return "";
+  }
+  function downloadBlob(blob, filename) {
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+  }
+  function startPart() {
+    partNumber += 1;
+    chunks = [];
+    var mime = pickMime();
+    recorder = mime ? new MediaRecorder(audioStream, { mimeType: mime }) : new MediaRecorder(audioStream);
+    var thisPart = partNumber;
+    recorder.ondataavailable = function (ev) {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+    recorder.onstop = function () {
+      var blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+      var name = sanitizeLesson(lessonInput.value) + "__live-part" + pad(thisPart) + ".webm";
+      if (blob.size > 0) {
+        downloadBlob(blob, name);
+        log("Part " + pad(thisPart) + " download ho gaya: " + name +
+            " (" + (blob.size / 1048576).toFixed(1) + " MB)");
+      } else {
+        log("Part " + pad(thisPart) + " khaali tha, download nahi kiya.");
+      }
+      if (rotating && recording && !stopping) {
+        rotating = false;
+        startPart();
+      } else {
+        finishStop();
+      }
+    };
+    recorder.start(1000);
+    partText.textContent = pad(partNumber);
+    log("Part " + pad(partNumber) + " recording shuru.");
+    if (partTimer) clearTimeout(partTimer);
+    partTimer = setTimeout(function () {
+      if (recording && !stopping && recorder && recorder.state === "recording") {
+        rotating = true;
+        log("10 minute poore — part download karke agla part shuru kar raha hoon.");
+        recorder.stop();
+      }
+    }, PART_MS);
+  }
+
+  function finishStop() {
+    recording = false; stopping = false; rotating = false;
+    if (partTimer) { clearTimeout(partTimer); partTimer = null; }
+    if (timerInt) { clearInterval(timerInt); timerInt = null; }
+    stopLevelMeter();
+    stopCaptions();
+    captionsToggle.checked = false;
+    if (displayStream) {
+      displayStream.getTracks().forEach(function (t) { t.stop(); });
+      displayStream = null; audioStream = null;
+    }
+    if (wakeLock) { wakeLock.release().catch(function () {}); wakeLock = null; }
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+    setStatus("stop ho gaya — final part download check karein");
+    log("Recording stop. Kul parts: " + partNumber + ".");
+  }
+
+  function stopRecording() {
+    if (!recording || stopping) return;
+    stopping = true;
+    setStatus("stop kar raha hoon…");
+    if (recorder && recorder.state === "recording") recorder.stop();
+    else finishStop();
+  }
+
+  startBtn.addEventListener("click", function () {
+    showError("");
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      showError("Ye browser tab share support nahi karta. Chrome use karein.");
+      return;
+    }
+    setStatus("share window ka intezaar… lecture tab + “Share tab audio” chunein");
+    navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }).then(function (stream) {
+      var audioTracks = stream.getAudioTracks();
+      if (!audioTracks.length) {
+        stream.getTracks().forEach(function (t) { t.stop(); });
+        setStatus("tayyar hai");
+        showError("Awaz share nahi hui — “Share tab audio” tick karna lazmi hai. Dobara Start dabayein.");
+        return;
+      }
+      displayStream = stream;
+      audioStream = new MediaStream([audioTracks[0]]);
+      audioTracks[0].addEventListener("ended", function () {
+        log("Share band ho gaya (tab share khatam).");
+        stopRecording();
+      });
+      recording = true; stopping = false; rotating = false;
+      partNumber = 0;
+      startedAt = Date.now();
+      startBtn.disabled = true;
+      stopBtn.disabled = false;
+      setStatus("recording chal rahi hai — lecture play karein");
+      log("Recording shuru, lesson: " + sanitizeLesson(lessonInput.value));
+      persist();
+      requestWakeLock();
+      startLevelMeter(audioStream);
+      startPart();
+      timerInt = setInterval(function () {
+        timerText.textContent = fmtElapsed(Date.now() - startedAt);
+      }, 500);
+      if (captionsToggle.checked) {
+        captionsWanted = true;
+        startCaptions();
+      }
+    }).catch(function (err) {
+      setStatus("tayyar hai");
+      showError("Share cancel ho gaya ya ijazat nahi mili (" + err.name + "). Dobara Start dabayein.");
+    });
+  });
+
+  stopBtn.addEventListener("click", stopRecording);
+
+  window.addEventListener("beforeunload", function (ev) {
+    if (recording) {
+      ev.preventDefault();
+      ev.returnValue = "Recording chal rahi hai — page band karne se current part zaya ho jayega.";
+    }
+  });
+
+  /* ---------- transcript buttons ---------- */
+  $("copyBtn").addEventListener("click", function () {
+    var text = transcriptText();
+    if (!text) { showError("Transcript abhi khaali hai."); return; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        log("Transcript copy ho gaya (" + lines.length + " lines).");
+      }).catch(function () { showError("Copy nahi ho saka — download wala button use karein."); });
+    } else {
+      showError("Copy is browser mein available nahi — download wala button use karein.");
+    }
+  });
+  $("downloadBtn").addEventListener("click", function () {
+    var text = transcriptText();
+    if (!text) { showError("Transcript abhi khaali hai."); return; }
+    downloadBlob(new Blob([text], { type: "text/plain;charset=utf-8" }),
+      sanitizeLesson(lessonInput.value) + "__live-transcript.txt");
+    log("Transcript download ho gaya.");
+  });
+  $("clearBtn").addEventListener("click", function () {
+    lines = [];
+    window.__liveLines = lines;
+    interimEl.textContent = "";
+    renderTranscript();
+    persist();
+    log("Transcript saaf kar diya gaya.");
+  });
+
+  lessonInput.addEventListener("change", persist);
+  restore();
+  log("Tool tayyar hai. Lesson ID likhein, captions chahiyein to ON karein, phir Start dabayein.");
+})();
+</script>
+</body>
+</html>
